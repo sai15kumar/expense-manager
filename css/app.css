@@ -148,6 +148,15 @@ input[type=checkbox] { width:20px; height:20px; accent-color:var(--link); flex:n
 .two { display:flex; gap:20px; align-items:flex-start; } .two > :first-child { flex:1; min-width:0; } .two > .aside { width:290px; flex:none; display:flex; flex-direction:column; gap:20px; }
 .only-phone { display:none !important; }
 
+/* Smaller controls where there's a mouse. Touch screens keep the larger ones. */
+.seg { height:42px; }
+@media (min-width: 768px) and (pointer: fine) {
+  .btn { min-height:34px; padding:0 13px; font-size:14px; border-radius:8px; } .btn.alt { padding:0 12px; }
+  .chip { min-height:32px; padding:0 12px; font-size:14px; } .chips { gap:6px; }
+  .ib { width:34px; height:34px; border-radius:8px; } .navb { height:38px; }
+  .in { height:38px; font-size:15px; } .amt { height:48px; } .mini { height:30px; } .monthin { height:34px; }
+  .seg { height:30px; font-size:14px; } .chip .ib { height:30px; } .ent { min-height:44px; }
+}
 @media (max-width: 1199px) { .two { flex-direction:column; align-items:stretch; } .two > .aside { width:auto; flex-direction:row; align-items:flex-start; } .two > .aside > * { flex:1; min-width:0; max-width:460px; } }
 @media (max-width: 1337px) { .wide .two { flex-direction:column; align-items:stretch; } .wide .two > .aside { width:auto; flex-direction:row; align-items:flex-start; } .wide .two > .aside > * { flex:1; min-width:0; max-width:460px; } }
 @media (max-width: 767px) {

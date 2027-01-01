@@ -373,7 +373,7 @@ function EntryGrid({ month }) {
 
   return (
     <section className="card flat" aria-label="Entry grid">
-      <div className="row wrap sb" style={{ padding: '14px 16px 8px', gap: 10 }}>
+      <div className="row wrap sb" style={{ padding: '10px 16px 6px', gap: 10 }}>
         <div className="chips" role="group" aria-label="Type">{TYPES.map(t => <Chip key={t} on={t === type} onClick={() => setType(t)}>{TYPE_LABEL[t]}</Chip>)}</div>
         <div className="row wrap" style={{ gap: 6 }}>
           <IconButton name="prev" label="Earlier days" disabled={range.from === 1} onClick={() => move(-1)} />
@@ -396,7 +396,7 @@ function EntryGrid({ month }) {
           <tfoot><tr><th scope="row">{type === 'Expense' ? 'All spending' : `All ${TYPE_LABEL[type].toLowerCase()}`}</th>{days.map(d => <td key={d.d} className="r">{dayTotal(d.d) ? num(dayTotal(d.d)) : ''}</td>)}<td className="r tot">{num(sum(rows, r => rowTotal(r.sub)))}</td></tr></tfoot>
         </table>
       </div>
-      <div className="row wrap sb" style={{ padding: 16, borderTop: '1px solid var(--line)' }}>
+      <div className="row wrap sb" style={{ padding: '10px 16px', borderTop: '1px solid var(--line)' }}>
         <div style={{ flex: '1 1 220px' }}>
           <strong>{cells.length ? `${cells.length} new ${cells.length === 1 ? 'entry' : 'entries'}, ${inr(draftSum)}` : 'Nothing waiting to be saved'}</strong>
           <div className="sm mut">{cells.length ? <>Yellow amounts aren't saved yet{hidden ? `, and ${hidden} ${hidden === 1 ? 'is' : 'are'} on other days` : ''}. {draft.savedAt && `Kept on this device at ${new Date(draft.savedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}. `}<button type="button" className="lnk" onClick={clearAll}>Clear</button></> : 'Type an amount, or a sum such as =100+50. Click a saved amount to edit it.'}</div>

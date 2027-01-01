@@ -49,7 +49,7 @@ function AnalyticsPage() {
       <div className="chips">
         <div className={`chip${mode === 'year' ? ' on' : ''} row`} style={{ padding: 0, gap: 0 }}>
           <button type="button" className="ib" style={{ color: 'inherit', background: 'none' }} aria-label="Previous year" onClick={() => { setMode('year'); setYear(y => (mode === 'year' ? y - 1 : y)); }}><Icon name="prev" size={18} /></button>
-          <button type="button" aria-pressed={mode === 'year'} onClick={() => setMode('year')} style={{ height: 42 }}>{year}</button>
+          <button type="button" aria-pressed={mode === 'year'} className="seg" onClick={() => setMode('year')}>{year}</button>
           <button type="button" className="ib" style={{ color: 'inherit', background: 'none' }} aria-label="Next year" disabled={year >= nowYear} onClick={() => { setMode('year'); setYear(y => (mode === 'year' ? y + 1 : y)); }}><Icon name="next" size={18} /></button>
         </div>
         {[3, 6, 12].map(n => <Chip key={n} on={mode === 'last' && last === n} onClick={() => { setMode('last'); setLast(n); }}>Last {n} months</Chip>)}
