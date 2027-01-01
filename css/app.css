@@ -94,20 +94,19 @@ input[type=checkbox] { width:20px; height:20px; accent-color:var(--link); flex:n
 
 /* Entry grid */
 .g { font-size:14px; table-layout:fixed; }
-.g th, .g td { padding:0 8px; } .g tbody th, .g tbody td { height:46px; } .g tbody th { padding-bottom:5px; }
+.g th, .g td { padding:0 8px; } .g tbody th, .g tbody td { height:32px; }
 .g th:first-child, .g .tot { position:sticky; background:var(--card); z-index:2; } .g th:first-child { left:0; } .g .tot { right:0; }
-.g tbody tr.sec > * { height:36px; padding-bottom:0; background:var(--tint); font-size:13px; } .g tr.sec .lnk { font-size:13px; min-height:35px; } .g tr.start > * { border-top:2px solid var(--btnline); }
+.g tbody tr.sec > * { height:30px; background:var(--tint); font-size:13px; } .g tr.sec .lnk { font-size:13px; min-height:29px; } .g tr.start > * { border-top:2px solid var(--btnline); }
 .g .cell { padding:0; border-left:1px solid var(--line); position:relative; }
 .g .we { background:var(--off); } .g .td { background:color-mix(in srgb, var(--soft) 45%, var(--card)); } .g .dr { background:var(--draft); }
-.g .cell > input, .g .saved { width:100%; height:45px; border:0; background:transparent; text-align:right; padding:0 8px; font-weight:600; display:block; border-radius:0; }
+.g .cell > input, .g .saved { width:100%; height:31px; border:0; background:transparent; text-align:right; padding:0 8px; font-weight:600; display:block; border-radius:0; }
 .g .cell > input { font-weight:700; } .g :focus-visible { outline-offset:-3px; }
 .g .plus { position:absolute; left:4px; top:1px; font-size:11px; color:var(--mut); pointer-events:none; }
 .g .nb { position:absolute; left:1px; bottom:1px; width:22px; height:22px; display:grid; place-items:center; color:var(--mut); opacity:0; }
 .g .cell:hover .nb, .g .cell:focus-within .nb { opacity:1; }
 .g .nd { position:absolute; left:5px; bottom:5px; width:6px; height:6px; border-radius:50%; background:var(--warn); pointer-events:none; } .g .cell:hover .nd { display:none; }
 .g .sub { font-weight:600; text-align:left; min-width:0; } .g .sub:hover { text-decoration:underline; } .g .lim { font-size:12px; font-weight:700; flex:none; } .g .lim.mut { font-weight:500; }
-.g .limbar { position:absolute; left:26px; right:8px; bottom:2px; } .g tbody th { position:sticky; }
-.g small { display:block; font-size:11px; line-height:1; color:var(--mut); font-weight:400; padding-left:18px; }
+.g tbody th { position:sticky; }
 
 .cal { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
 .cal span.h { text-align:center; font-size:13px; color:var(--mut); }

@@ -121,7 +121,7 @@ function Calendar({ month }) {
 
 /* ── Entry grid ── */
 // A cell is a draft (yellow input), a saved amount (button) or empty (input). Rows are memoised so typing stays quick.
-const GridRow = React.memo(function GridRow({ r, sub, start, first, category, color, days, values, notes, saved, total, adding, act, text, tone, pct, hint }) {
+const GridRow = React.memo(function GridRow({ r, sub, start, category, color, days, values, notes, saved, total, adding, act, text, tone, hint }) {
   return (
     <tr className={start ? 'start' : undefined}>
       <th scope="row" title={`${category}: ${sub}${hint ? `. ${hint}` : ''}`}>
@@ -129,8 +129,6 @@ const GridRow = React.memo(function GridRow({ r, sub, start, first, category, co
           <button type="button" tabIndex={-1} className="cut sub" onClick={() => act.show(sub)}><Dot color={color} />{sub}</button>
           {text && <span className={`lim nw ${tone}`}>{text}</span>}
         </div>
-        {first && <small className="cut">{category}</small>}
-        {text && <div className="limbar"><Bar pct={pct} color={`var(--${tone === 'mut' ? 'ok' : tone})`} height={3} /></div>}
       </th>
       {days.map((d, c) => {
         const value = values?.[d.d] || '', note = notes?.[d.d] || '', items = saved?.[d.d];
@@ -210,10 +208,10 @@ function EntryGrid({ month }) {
 
   const txs = app.txOf(month);
   const rows = useMemo(() => {
-    const list = app.groups[type].flatMap(g => g.subs.map((sub, i) => ({ sub, category: g.category, first: i === 0 && g.subs[0] !== g.category })));
+    const list = app.groups[type].flatMap(g => g.subs.map(sub => ({ sub, category: g.category })));
     const known = new Set(list.map(l => l.sub));
     const extra = [...txs.filter(t => t.type === type).map(t => t.sub), ...Object.keys(draft.grid).filter(s => Object.values(draft.grid[s]).some(Boolean))].filter(s => !known.has(s));
-    const all = [...list, ...[...new Set(extra)].map(sub => ({ sub, category: 'Not in your list', first: false }))];
+    const all = [...list, ...[...new Set(extra)].map(sub => ({ sub, category: 'Not in your list' }))];
     if (type !== 'Expense') return all;
     const uses = r => counts[r.sub] || 0;
     const byCategory = [...new Set(all.map(r => r.category))].map(c => all.filter(r => r.category === c).sort((a, b) => uses(b) - uses(a)));
@@ -225,7 +223,7 @@ function EntryGrid({ month }) {
     return byCategory.flatMap(g => {
       const less = enough > 0 && seen >= enough;
       seen += sum(g, uses);
-      return g.map((r, i) => ({ ...r, less, start: i === 0, first: i === 0 && r.sub !== r.category }));
+      return g.map((r, i) => ({ ...r, less, start: i === 0 }));
     });
   }, [app.groups, type, txs, draft.grid, counts]);
   const held = useRef(new Set());
@@ -392,7 +390,7 @@ function EntryGrid({ month }) {
           <tbody>
             {rows.map((row, r) => <React.Fragment key={row.sub}>
               {r === firstLess && <tr className="sec"><th scope="rowgroup"><button type="button" className="lnk" aria-expanded={!hideLess} onClick={toggleLess}>{hideLess ? `Show ${lessCount} less used` : 'Hide less used'}</button></th><td colSpan={days.length} /><td className="tot" /></tr>}
-              {inView(row) && <GridRow r={r} start={!!row.start && r > 0} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />}
+              {inView(row) && <GridRow r={r} start={!!row.start && r > 0} sub={row.sub} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />}
             </React.Fragment>)}
           </tbody>
           <tfoot><tr><th scope="row">{type === 'Expense' ? 'All spending' : `All ${TYPE_LABEL[type].toLowerCase()}`}</th>{days.map(d => <td key={d.d} className="r">{dayTotal(d.d) ? num(dayTotal(d.d)) : ''}</td>)}<td className="r tot">{num(sum(rows, r => rowTotal(r.sub)))}</td></tr></tfoot>
