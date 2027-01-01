@@ -125,12 +125,12 @@ function Calendar({ month }) {
 
 /* ── Entry grid ── */
 // A cell is a draft (yellow input), a saved amount (button) or empty (input). Rows are memoised so typing stays quick.
-const GridRow = React.memo(function GridRow({ r, sub, first, category, color, days, values, notes, saved, total, adding, act, text, tone, pct, hint }) {
+const GridRow = React.memo(function GridRow({ r, sub, inner, first, category, color, days, values, notes, saved, total, adding, act, text, tone, pct, hint }) {
   return (
     <tr>
       <th scope="row" title={`${category}: ${sub}${hint ? `. ${hint}` : ''}`}>
         <div className="row sb" style={{ gap: 6 }}>
-          <button type="button" tabIndex={-1} className="cut sub" onClick={() => act.show(sub)}><Dot color={color} />{sub}</button>
+          <button type="button" tabIndex={-1} className="cut sub" onClick={() => act.show(sub)}>{inner ? <span className="inn" /> : <Dot color={color} />}{sub}</button>
           {text && <span className={`lim nw ${tone}`}>{text}</span>}
         </div>
         {first && <small className="cut">{category}</small>}
@@ -163,29 +163,40 @@ const GridRow = React.memo(function GridRow({ r, sub, first, category, color, da
   );
 });
 
-// The spending sub-categories entered most often in the last six full months, with the busiest category first.
+// A category with several sub-categories: its totals, and a button that folds its rows away
+function GroupHead({ category, color, days, folded, onFold, dayTotals, total, budget }) {
+  return (
+    <tr className="sec">
+      <th scope="rowgroup" title={budget ? `${category}. ${budget.hint}` : category}>
+        <button type="button" className="row sb fold" aria-expanded={!folded} onClick={onFold}>
+          <span className="cut"><Dot color={color} />{category} <i aria-hidden="true">{folded ? '\u25B8' : '\u25BE'}</i></span>
+          {budget && <span className={`lim nw ${budget.tone}`}>{budget.text}</span>}
+        </button>
+      </th>
+      {days.map((d, i) => <td key={d.d} className="r">{dayTotals[i] ? num(dayTotals[i]) : ''}</td>)}
+      <td className="tot r">{total ? num(total) : ''}</td>
+    </tr>
+  );
+}
+
+// How often each spending sub-category was entered in the last six full months, to put the busiest categories first.
 // Worked out once a month and kept on the device, so rows don't move about while you work.
-const MOST_USED = 9;
-function useMostUsed() {
+function useEntryCounts() {
   const app = useApp();
   const now = thisMonth(), months = useMemo(() => [1, 2, 3, 4, 5, 6].map(n => addMonths(now, -n)), [now]);
-  const [kept, setKept] = useState(() => store.get(MOST_USED_KEY, null));
+  const [kept, setKept] = useState(() => store.get(COUNTS_KEY, null));
   const fresh = kept?.month === now, ready = app.ready(months);
   useEffect(() => { if (!fresh) app.loadMonths(months); }, [fresh, months, app.attempt]);
   useEffect(() => {
-    if (fresh || !ready || !app.groups.Expense.length) return;
-    const count = {};
-    months.flatMap(app.txOf).forEach(t => { if (t.type === 'Expense' && app.categoryOf(t.type, t.sub)) count[t.sub] = (count[t.sub] || 0) + 1; });
-    const top = Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, MOST_USED), busy = {};
-    top.forEach(s => { const c = app.categoryOf('Expense', s); busy[c] = (busy[c] || 0) + count[s]; });
-    const of = s => app.categoryOf('Expense', s);
-    top.sort((a, b) => busy[of(b)] - busy[of(a)] || of(a).localeCompare(of(b)) || count[b] - count[a]);
-    const next = { month: now, subs: sum(top, s => count[s]) >= 30 ? top : [] }; // too few entries to tell
-    store.set(MOST_USED_KEY, next); setKept(next);
-  }, [fresh, ready, app.groups]);
-  return kept?.subs || NO_ROWS;
+    if (fresh || !ready) return;
+    const counts = {};
+    months.flatMap(app.txOf).forEach(t => { if (t.type === 'Expense') counts[t.sub] = (counts[t.sub] || 0) + 1; });
+    const next = { month: now, counts };
+    store.set(COUNTS_KEY, next); setKept(next);
+  }, [fresh, ready]);
+  return kept?.counts || NO_COUNTS;
 }
-const NO_ROWS = [];
+const NO_COUNTS = {};
 
 function EntryGrid({ month }) {
   const app = useApp();
@@ -199,8 +210,8 @@ function EntryGrid({ month }) {
   const [pop, setPop] = useState(null);       // { kind: 'note' | 'saved', sub, d, x, y }
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
-  const mostUsed = useMostUsed();
-  const [hideRest, setHideRest] = useState(() => store.get(REST_KEY, false));
+  const counts = useEntryCounts();
+  const [folded, setFolded] = useState(() => store.get(FOLDED_KEY, {})); // { category: true }
   const box = useRef(null);
   const key = draftKeyOf(month, type);
 
@@ -223,21 +234,25 @@ function EntryGrid({ month }) {
     const known = new Set(list.map(l => l.sub));
     const extra = [...txs.filter(t => t.type === type).map(t => t.sub), ...Object.keys(draft.grid).filter(s => Object.values(draft.grid[s]).some(Boolean))].filter(s => !known.has(s));
     const all = [...list, ...[...new Set(extra)].map(sub => ({ sub, category: 'Not in your list', first: false }))];
-    const top = type === 'Expense' ? mostUsed.map(s => list.find(l => l.sub === s)).filter(Boolean) : [];
-    if (!top.length) return all;
-    const label = part => part.map((r, i) => ({ ...r, first: r.category !== 'Not in your list' && r.category !== part[i - 1]?.category && !(r.sub === r.category && part[i + 1]?.category !== r.category) }));
-    return [...label(top).map(r => ({ ...r, top: true })), ...label(all.filter(r => !top.some(t => t.sub === r.sub)))];
-  }, [app.groups, type, txs, draft.grid, mostUsed]);
-  const topCount = rows.filter(r => r.top).length, rest = rows.slice(topCount);
-  // Rows with unsaved amounts stay in view even when the rest is hidden
+    if (type !== 'Expense') return all;
+    const uses = r => counts[r.sub] || 0;
+    const byCategory = [...new Set(all.map(r => r.category))].map(c => all.filter(r => r.category === c).sort((a, b) => uses(b) - uses(a)));
+    const last = g => (g[0].category === 'Not in your list' ? 1 : 0);
+    byCategory.sort((a, b) => last(a) - last(b) || sum(b, uses) - sum(a, uses));
+    return byCategory.flatMap(g => g.map((r, i) => (g.length > 1 ? { ...r, first: false, group: g, head: i === 0 } : { ...r, first: r.sub !== r.category })));
+  }, [app.groups, type, txs, draft.grid, counts]);
   const held = useRef(new Set());
   useEffect(() => { held.current.clear(); }, [key]);
   const inView = row => {
-    if (!topCount || row.top || !hideRest) return true;
-    if (Object.values(draft.grid[row.sub] || {}).some(Boolean)) held.current.add(row.sub); // and stays there while you retype or save it
+    if (!row.group || !folded[row.category]) return true;
+    if (Object.values(draft.grid[row.sub] || {}).some(Boolean)) held.current.add(row.sub); // unsaved amounts stay in view, also while you retype or save them
     return held.current.has(row.sub);
   };
-  const toggleRest = () => { held.current.clear(); setHideRest(h => { store.set(REST_KEY, !h); return !h; }); };
+  const fold = (list, on) => {
+    held.current.clear();
+    setFolded(f => { const next = { ...f }; list.forEach(c => { if (on) next[c] = true; else delete next[c]; }); store.set(FOLDED_KEY, next); return next; });
+  };
+  const heads = rows.filter(r => r.head).map(r => r.category), allFolded = heads.length > 0 && heads.every(c => folded[c]);
   const saved = useMemo(() => {
     const map = {};
     txs.filter(t => t.type === type).forEach(t => { const d = Number(t.date.slice(8)); ((map[t.sub] = map[t.sub] || {})[d] = map[t.sub][d] || []).push(t); });
@@ -260,10 +275,17 @@ function EntryGrid({ month }) {
     if (!b || !countable({ type, sub })) return null;
     const limit = b.paidYearly && type === 'Expense' ? planLines.find(l => l.sub === sub).limit : b.months[numOf(month) - 1];
     if (!limit && !(b.paidYearly && used)) return used && (type === 'Expense' || type === 'Payoff') ? { text: 'No budget', tone: 'mut', pct: 0 } : null;
-    const gap = Math.round(limit - used), pct = used / limit * 100, hint = `${inr(used)} of ${inr(limit)}${b.paidYearly ? ' set aside' : ''}`;
-    if (type === 'Income' || type === 'Savings') return { text: gap > 0 ? `${num(gap)} to go` : 'Reached', tone: gap > 0 ? 'mut' : 'ok', pct, hint };
-    if (gap === 0) return { text: 'On budget', tone: 'mut', pct, hint }; // rent and other fixed costs, paid in full
-    return { text: gap < 0 ? `${num(-gap)} over` : `${num(gap)} left`, tone: gap < 0 ? 'bad' : pct >= 90 ? 'warn' : 'mut', pct, hint };
+    return budgetText(limit, used, b.paidYearly);
+  };
+  const budgetText = (limit, used, aside) => {
+    const gap = Math.round(limit - used), pct = used / limit * 100, hint = `${inr(used)} of ${inr(limit)}${aside ? ' set aside' : ''}`, amounts = { limit, used };
+    if (type === 'Income' || type === 'Savings') return { text: gap > 0 ? `${num(gap)} to go` : 'Reached', tone: gap > 0 ? 'mut' : 'ok', pct, hint, ...amounts };
+    if (gap === 0) return { text: 'On budget', tone: 'mut', pct, hint, ...amounts }; // rent and other fixed costs, paid in full
+    return { text: gap < 0 ? `${num(-gap)} over` : `${num(gap)} left`, tone: gap < 0 ? 'bad' : pct >= 90 ? 'warn' : 'mut', pct, hint, ...amounts };
+  };
+  const groupBudget = group => {
+    const parts = group.map(x => budgetOf(x.sub)), limit = sum(parts, b => b?.limit || 0);
+    return limit ? budgetText(limit, sum(group, x => rowTotal(x.sub))) : null;
   };
   const rowTotal = sub => sum(Object.values(saved[sub] || {}).flat(), t => t.amount) + sum(cells.filter(c => c.sub === sub), c => c.amount);
 
@@ -389,12 +411,12 @@ function EntryGrid({ month }) {
       <div className="scroll" ref={box} onKeyDown={keys}>
         <table className="t g" style={{ minWidth: 212 + 92 + days.length * 62 }}>
           <colgroup><col style={{ width: 212 }} />{days.map(d => <col key={d.d} />)}<col style={{ width: 92 }} /></colgroup>
-          <thead><tr><th scope="col">Sub-category</th>{days.map(d => <th scope="col" key={d.d} className="r" style={d.today ? { color: 'var(--ink)', fontWeight: 700 } : null}>{d.today ? 'Today' : d.label.replace(/,| \w+$/g, '')}</th>)}<th scope="col" className="r tot">{MONTHS_LONG[numOf(month) - 1]}</th></tr></thead>
+          <thead><tr><th scope="col">{heads.length ? <button type="button" className="lnk" onClick={() => fold(heads, !allFolded)}>{allFolded ? 'Open all' : 'Fold all'}</button> : 'Sub-category'}</th>{days.map(d => <th scope="col" key={d.d} className="r" style={d.today ? { color: 'var(--ink)', fontWeight: 700 } : null}>{d.today ? 'Today' : d.label.replace(/,| \w+$/g, '')}</th>)}<th scope="col" className="r tot">{MONTHS_LONG[numOf(month) - 1]}</th></tr></thead>
           <tbody>
-            {topCount > 0 && <tr className="sec"><th scope="rowgroup">Most used</th><td colSpan={days.length} /><td className="tot r">{num(sum(rows.slice(0, topCount), r => rowTotal(r.sub)))}</td></tr>}
             {rows.map((row, r) => <React.Fragment key={row.sub}>
-              {topCount > 0 && r === topCount && <tr className="sec"><th scope="rowgroup">Everything else</th><td colSpan={days.length}><button type="button" className="lnk" aria-expanded={!hideRest} onClick={toggleRest}>{hideRest ? `Show ${rest.length} more` : 'Hide'}</button></td><td className="tot r">{num(sum(rest, r => rowTotal(r.sub)))}</td></tr>}
-              {inView(row) && <GridRow r={r} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />}
+              {row.head && <GroupHead category={row.category} color={app.colorOf(type, row.category)} days={days} folded={!!folded[row.category]} onFold={() => fold([row.category], !folded[row.category])}
+                dayTotals={days.map(d => sum(row.group, x => savedOn(x.sub, d.d)) + sum(cells.filter(c => c.d === d.d && row.group.some(x => x.sub === c.sub)), c => c.amount))} total={sum(row.group, x => rowTotal(x.sub))} budget={groupBudget(row.group)} />}
+              {inView(row) && <GridRow r={r} inner={!!row.group} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />}
             </React.Fragment>)}
           </tbody>
           <tfoot><tr><th scope="row">{type === 'Expense' ? 'All spending' : `All ${TYPE_LABEL[type].toLowerCase()}`}</th>{days.map(d => <td key={d.d} className="r">{dayTotal(d.d) ? num(dayTotal(d.d)) : ''}</td>)}<td className="r tot">{num(sum(rows, r => rowTotal(r.sub)))}</td></tr></tfoot>
