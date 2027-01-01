@@ -163,6 +163,30 @@ const GridRow = React.memo(function GridRow({ r, sub, first, category, color, da
   );
 });
 
+// The spending sub-categories entered most often in the last six full months, with the busiest category first.
+// Worked out once a month and kept on the device, so rows don't move about while you work.
+const MOST_USED = 9;
+function useMostUsed() {
+  const app = useApp();
+  const now = thisMonth(), months = useMemo(() => [1, 2, 3, 4, 5, 6].map(n => addMonths(now, -n)), [now]);
+  const [kept, setKept] = useState(() => store.get(MOST_USED_KEY, null));
+  const fresh = kept?.month === now, ready = app.ready(months);
+  useEffect(() => { if (!fresh) app.loadMonths(months); }, [fresh, months, app.attempt]);
+  useEffect(() => {
+    if (fresh || !ready || !app.groups.Expense.length) return;
+    const count = {};
+    months.flatMap(app.txOf).forEach(t => { if (t.type === 'Expense' && app.categoryOf(t.type, t.sub)) count[t.sub] = (count[t.sub] || 0) + 1; });
+    const top = Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, MOST_USED), busy = {};
+    top.forEach(s => { const c = app.categoryOf('Expense', s); busy[c] = (busy[c] || 0) + count[s]; });
+    const of = s => app.categoryOf('Expense', s);
+    top.sort((a, b) => busy[of(b)] - busy[of(a)] || of(a).localeCompare(of(b)) || count[b] - count[a]);
+    const next = { month: now, subs: sum(top, s => count[s]) >= 30 ? top : [] }; // too few entries to tell
+    store.set(MOST_USED_KEY, next); setKept(next);
+  }, [fresh, ready, app.groups]);
+  return kept?.subs || NO_ROWS;
+}
+const NO_ROWS = [];
+
 function EntryGrid({ month }) {
   const app = useApp();
   const [type, setType] = useState('Expense');
@@ -175,6 +199,8 @@ function EntryGrid({ month }) {
   const [pop, setPop] = useState(null);       // { kind: 'note' | 'saved', sub, d, x, y }
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
+  const mostUsed = useMostUsed();
+  const [hideRest, setHideRest] = useState(() => store.get(REST_KEY, false));
   const box = useRef(null);
   const key = draftKeyOf(month, type);
 
@@ -196,8 +222,22 @@ function EntryGrid({ month }) {
     const list = app.groups[type].flatMap(g => g.subs.map((sub, i) => ({ sub, category: g.category, first: i === 0 && g.subs[0] !== g.category })));
     const known = new Set(list.map(l => l.sub));
     const extra = [...txs.filter(t => t.type === type).map(t => t.sub), ...Object.keys(draft.grid).filter(s => Object.values(draft.grid[s]).some(Boolean))].filter(s => !known.has(s));
-    return [...list, ...[...new Set(extra)].map(sub => ({ sub, category: 'Not in your list', first: false }))];
-  }, [app.groups, type, txs, draft.grid]);
+    const all = [...list, ...[...new Set(extra)].map(sub => ({ sub, category: 'Not in your list', first: false }))];
+    const top = type === 'Expense' ? mostUsed.map(s => list.find(l => l.sub === s)).filter(Boolean) : [];
+    if (!top.length) return all;
+    const label = part => part.map((r, i) => ({ ...r, first: r.category !== 'Not in your list' && r.category !== part[i - 1]?.category && !(r.sub === r.category && part[i + 1]?.category !== r.category) }));
+    return [...label(top).map(r => ({ ...r, top: true })), ...label(all.filter(r => !top.some(t => t.sub === r.sub)))];
+  }, [app.groups, type, txs, draft.grid, mostUsed]);
+  const topCount = rows.filter(r => r.top).length, rest = rows.slice(topCount);
+  // Rows with unsaved amounts stay in view even when the rest is hidden
+  const held = useRef(new Set());
+  useEffect(() => { held.current.clear(); }, [key]);
+  const inView = row => {
+    if (!topCount || row.top || !hideRest) return true;
+    if (Object.values(draft.grid[row.sub] || {}).some(Boolean)) held.current.add(row.sub); // and stays there while you retype or save it
+    return held.current.has(row.sub);
+  };
+  const toggleRest = () => { held.current.clear(); setHideRest(h => { store.set(REST_KEY, !h); return !h; }); };
   const saved = useMemo(() => {
     const map = {};
     txs.filter(t => t.type === type).forEach(t => { const d = Number(t.date.slice(8)); ((map[t.sub] = map[t.sub] || {})[d] = map[t.sub][d] || []).push(t); });
@@ -286,6 +326,7 @@ function EntryGrid({ month }) {
     const to = { ArrowUp: [r - 1, c], ArrowDown: [r + 1, c], ...(input && { Enter: [r + 1, c] }), ...(start && { ArrowLeft: [r, c - 1] }), ...(end && { ArrowRight: [r, c + 1] }) }[e.key];
     if (!to || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
+    while (to[0] !== r && rows[to[0]] && !inView(rows[to[0]])) to[0] += to[0] > r ? 1 : -1; // step over hidden rows
     if (to[0] < 0 || to[0] >= rows.length || to[1] < 0 || to[1] >= days.length) { if (e.key === 'Enter') el.blur(); return; }
     focus(...to);
   }
@@ -350,7 +391,11 @@ function EntryGrid({ month }) {
           <colgroup><col style={{ width: 212 }} />{days.map(d => <col key={d.d} />)}<col style={{ width: 92 }} /></colgroup>
           <thead><tr><th scope="col">Sub-category</th>{days.map(d => <th scope="col" key={d.d} className="r" style={d.today ? { color: 'var(--ink)', fontWeight: 700 } : null}>{d.today ? 'Today' : d.label.replace(/,| \w+$/g, '')}</th>)}<th scope="col" className="r tot">{MONTHS_LONG[numOf(month) - 1]}</th></tr></thead>
           <tbody>
-            {rows.map((row, r) => <GridRow key={row.sub} r={r} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />)}
+            {topCount > 0 && <tr className="sec"><th scope="rowgroup">Most used</th><td colSpan={days.length} /><td className="tot r">{num(sum(rows.slice(0, topCount), r => rowTotal(r.sub)))}</td></tr>}
+            {rows.map((row, r) => <React.Fragment key={row.sub}>
+              {topCount > 0 && r === topCount && <tr className="sec"><th scope="rowgroup">Everything else</th><td colSpan={days.length}><button type="button" className="lnk" aria-expanded={!hideRest} onClick={toggleRest}>{hideRest ? `Show ${rest.length} more` : 'Hide'}</button></td><td className="tot r">{num(sum(rest, r => rowTotal(r.sub)))}</td></tr>}
+              {inView(row) && <GridRow r={r} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />}
+            </React.Fragment>)}
           </tbody>
           <tfoot><tr><th scope="row">{type === 'Expense' ? 'All spending' : `All ${TYPE_LABEL[type].toLowerCase()}`}</th>{days.map(d => <td key={d.d} className="r">{dayTotal(d.d) ? num(dayTotal(d.d)) : ''}</td>)}<td className="r tot">{num(sum(rows, r => rowTotal(r.sub)))}</td></tr></tfoot>
         </table>

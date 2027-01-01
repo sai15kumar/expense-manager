@@ -62,6 +62,8 @@ const store = {
   drop(key) { try { localStorage.removeItem(key); } catch {} },
 };
 const PENDING_KEY = 'expenseManager_pendingEntries';
+const MOST_USED_KEY = 'expenseManager_mostUsed';
+const REST_KEY = 'expenseManager_hideRest';
 const MENU_KEY = 'expenseManager_menuOpen';
 const SHORTCUTS_KEY = 'expenseManager_quickSlots';
 const SHOPS_KEY = 'expenseManager_shopCategories';
