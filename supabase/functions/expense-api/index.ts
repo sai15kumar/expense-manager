@@ -16,10 +16,14 @@ type Payload = {
   month?: number;
   id?: string;
   budgets?: Array<{ category: string; type?: string; monthlyBudget?: number; yearlyBudget?: number }>;
-  expenses?: Array<{ id?: string; type?: string; category?: string; detail?: string; amount?: number | string; notes?: string }>;
+  expenses?: Array<{ id?: string; date?: string; type?: string; category?: string; detail?: string; amount?: number | string; notes?: string }>;
   notes?: string;
   category?: string;
   amount?: number | string;
+  type?: string;
+  detail?: string;
+  paidYearly?: boolean;
+  changes?: Array<{ id?: string; month?: number; amount?: number | string }>;
 };
 
 function jsonResponse(data: unknown, status = 200) {
@@ -253,6 +257,82 @@ async function getBudgets(supabase: ReturnType<typeof createClient>) {
   };
 }
 
+// Every sub-category with its 12 monthly budgets for one year
+async function getYearBudgets(supabase: ReturnType<typeof createClient>, year: number) {
+  const [categories, months] = await Promise.all([
+    supabase
+      .from('category_master')
+      .select('id, type, category, detail, budget_monthly, paid_yearly, updated_at, sort_order')
+      .eq('active', true)
+      .order('sort_order', { ascending: true })
+      .order('category', { ascending: true })
+      .order('detail', { ascending: true }),
+    supabase.from('monthly_budgets').select('category_id, month, amount, updated_at').eq('year', year)
+  ]);
+  if (categories.error) throw categories.error;
+  if (months.error) throw months.error;
+
+  const byCategory = new Map<string, Array<{ month: number; amount: number; updated_at: string }>>();
+  for (const row of months.data || []) {
+    if (!byCategory.has(row.category_id)) byCategory.set(row.category_id, []);
+    byCategory.get(row.category_id)?.push(row);
+  }
+
+  return {
+    success: true,
+    year,
+    budgets: (categories.data || []).map((row) => {
+      const values = Array(12).fill(Number(row.budget_monthly || 0));
+      let updatedAt: string | null = null;
+      for (const item of byCategory.get(row.id) || []) {
+        values[item.month - 1] = Number(item.amount || 0);
+        if (item.updated_at && (!updatedAt || item.updated_at > updatedAt)) updatedAt = item.updated_at;
+      }
+      return {
+        id: row.id,
+        type: normalizeType(row.type),
+        parentCategory: (row.category || '').toString().trim(),
+        category: (row.detail || row.category || '').toString().trim(),
+        paidYearly: Boolean(row.paid_yearly),
+        months: values,
+        updatedAt
+      };
+    })
+  };
+}
+
+async function saveYearBudgets(supabase: ReturnType<typeof createClient>, payload: Payload) {
+  const year = Number(payload.year);
+  const changes = payload.changes || [];
+  const now = new Date().toISOString();
+  const rows = changes.map((change) => ({
+    category_id: (change.id || '').toString(),
+    year,
+    month: Number(change.month),
+    amount: Number(change.amount),
+    updated_at: now
+  }));
+
+  const valid = Number.isInteger(year) && year >= 2000 && year <= 2100 && rows.length > 0 && rows.every((row) =>
+    row.category_id && Number.isInteger(row.month) && row.month >= 1 && row.month <= 12 && Number.isFinite(row.amount) && row.amount >= 0);
+  if (!valid) return { success: false, message: 'Some budget amounts are not valid. Nothing was saved.' };
+
+  const { error } = await supabase.from('monthly_budgets').upsert(rows, { onConflict: 'category_id,year,month' });
+  if (error) throw error;
+
+  return { success: true, message: 'Budgets saved successfully', count: rows.length };
+}
+
+async function setPaidYearly(supabase: ReturnType<typeof createClient>, payload: Payload) {
+  if (!payload.id) return { success: false, message: 'Missing category id' };
+  const { error } = await supabase
+    .from('category_master')
+    .update({ paid_yearly: Boolean(payload.paidYearly) })
+    .eq('id', payload.id);
+  if (error) throw error;
+  return { success: true };
+}
+
 async function getMonthlyBudget(supabase: ReturnType<typeof createClient>) {
   const { data, error } = await supabase
     .from('category_master')
@@ -287,7 +367,7 @@ async function getExpensesByMonth(supabase: ReturnType<typeof createClient>, pay
   }
 
   const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-  const endDate = new Date(year, month, 0).toISOString().split('T')[0];
+  const endDate = new Date(Date.UTC(year, month, 0)).toISOString().split('T')[0];
 
   const { data, error } = await supabase
     .from('transactions')
@@ -384,15 +464,17 @@ async function getDashboardData(supabase: ReturnType<typeof createClient>, paylo
 }
 
 async function saveExpenses(supabase: ReturnType<typeof createClient>, payload: Payload, userEmail: string) {
-  if (!payload.date || !Array.isArray(payload.expenses)) {
+  const dateOf = (expense: { date?: string }) => expense.date || payload.date || '';
+  const isDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (!Array.isArray(payload.expenses) || !payload.expenses.every((expense) => isDate(dateOf(expense)))) {
     return { success: false, message: 'Missing required fields: date and expenses array' };
   }
 
   const rows = (payload.expenses || [])
-    .filter((expense) => expense.category && expense.amount)
+    .filter((expense) => expense.category && Number(expense.amount) > 0)
     .map((expense) => ({
       id: isValidTxnId(expense.id) ? expense.id : generateTxnId(),
-      entry_date: payload.date,
+      entry_date: dateOf(expense),
       type: normalizeType(expense.type || 'Expense'),
       category: (expense.category || '').toString().trim(),
       detail: (expense.detail || '').toString().trim() || null,
@@ -442,9 +524,9 @@ async function saveBudget(supabase: ReturnType<typeof createClient>, payload: Pa
     const { data: existingRows, error: lookupError } = await query;
     if (lookupError) throw lookupError;
 
-    const existing = (existingRows || []).find((row) => {
-      return normalizeBudgetLabel(row.detail) === incomingLabel || normalizeBudgetLabel(row.category) === incomingLabel;
-    });
+    // The sub-category's own name wins, so "Food" never picks another row of the Food category
+    const existing = (existingRows || []).find((row) => normalizeBudgetLabel(row.detail) === incomingLabel)
+      || (existingRows || []).find((row) => !normalizeBudgetLabel(row.detail) && normalizeBudgetLabel(row.category) === incomingLabel);
 
     if (existing?.id) {
       const { error: updateError } = await supabase
@@ -487,9 +569,15 @@ async function updateExpense(supabase: ReturnType<typeof createClient>, payload:
     updated_at: new Date().toISOString()
   };
 
+  if (payload.amount !== undefined && !(Number(payload.amount) > 0)) {
+    return { success: false, message: 'The amount must be more than zero' };
+  }
+
   if (payload.date) updateData.entry_date = payload.date;
+  if (payload.type) updateData.type = normalizeType(payload.type);
   if (payload.category) updateData.category = payload.category;
-  if (payload.amount !== undefined) updateData.amount = Number(payload.amount || 0);
+  if (payload.detail !== undefined) updateData.detail = payload.detail || null;
+  if (payload.amount !== undefined) updateData.amount = Number(payload.amount);
   if (payload.notes !== undefined) updateData.notes = payload.notes || '';
 
   const { error } = await supabase
@@ -604,7 +692,9 @@ serve(async (request) => {
       case 'getCategories':
         return jsonResponse(await getCategories(supabase));
       case 'getBudgets':
-        return jsonResponse(await getBudgets(supabase));
+        return jsonResponse(payload.year
+          ? await getYearBudgets(supabase, Number(payload.year))
+          : await getBudgets(supabase));
       case 'getMonthlyBudget':
         return jsonResponse(await getMonthlyBudget(supabase));
       case 'getDashboardData':
@@ -616,7 +706,11 @@ serve(async (request) => {
       case 'saveExpenses':
         return jsonResponse(await saveExpenses(supabase, payload, userEmail));
       case 'saveBudget':
-        return jsonResponse(await saveBudget(supabase, payload));
+        return jsonResponse(Array.isArray(payload.changes)
+          ? await saveYearBudgets(supabase, payload)
+          : await saveBudget(supabase, payload));
+      case 'setPaidYearly':
+        return jsonResponse(await setPaidYearly(supabase, payload));
       case 'deleteExpense':
         return jsonResponse(await deleteExpense(supabase, payload));
       case 'updateExpense':
