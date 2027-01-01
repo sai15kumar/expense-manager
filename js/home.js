@@ -11,6 +11,7 @@ function LeftToSpend({ month }) {
   const kept = now ? fixedCosts(month, budgets, app.txOf).filter(f => f.type === 'Expense') : [];
   const keptSum = sum(kept, f => f.planned);
   const left = plan.limit - plan.spent - keptSum;
+  const spentPct = Math.max(0, Math.min(100, plan.spent / plan.limit * 100 || 0));
   const days = now ? daysIn(month) - Number(today().slice(8)) + 1 : 0;
   const name = MONTHS_LONG[numOf(month) - 1];
   const keptNames = kept.length > 2 ? `${kept.length} fixed costs` : kept.map(k => k.sub).join(' and ');
@@ -35,10 +36,10 @@ function LeftToSpend({ month }) {
               <span className="big" data-testid="left">{inr(Math.abs(left))}</span>
               {now && left > 0 && <span className="b">About {inr(left / days)} a day for {days} {days === 1 ? 'day' : 'days'}</span>}
             </div>
-            <div style={{ margin: '12px 0 8px' }}><Bar pct={(plan.spent + keptSum) / plan.limit * 100} color="var(--hero-bar)" height={10} /></div>
+            <div style={{ margin: '12px 0 8px' }}><div aria-hidden="true" className="track" style={{ height: 10 }}><i style={{ width: `${spentPct}%`, background: 'var(--hero-bar)' }} />{keptSum > 0 && <i className="kept" style={{ width: `${Math.min(100 - spentPct, keptSum / plan.limit * 100)}%` }} />}</div></div>
             <div className="row wrap sb md mut" style={{ gap: '2px 20px' }}>
               <button type="button" onClick={() => app.go('transactions', { types: ['Expense'], month })}>{inr(plan.spent)} spent of {inr(plan.limit)} ({Math.round(plan.spent / plan.limit * 100)}%)</button>
-              {keptSum > 0 && <span>{inr(keptSum)} kept for {keptNames}</span>}
+              {keptSum > 0 && <span><i className="keptkey" aria-hidden="true" />{inr(keptSum)} set aside for {keptNames}, not paid yet</span>}
             </div>
             {plan.allSpent > plan.spent && <div className="sm mut">{inr(plan.allSpent - plan.spent)} more came from money set aside for yearly costs</div>}
           </div>
