@@ -125,10 +125,17 @@ function Calendar({ month }) {
 
 /* ── Entry grid ── */
 // A cell is a draft (yellow input), a saved amount (button) or empty (input). Rows are memoised so typing stays quick.
-const GridRow = React.memo(function GridRow({ r, sub, first, category, color, days, values, notes, saved, total, adding, act }) {
+const GridRow = React.memo(function GridRow({ r, sub, first, category, color, days, values, notes, saved, total, adding, act, text, tone, pct, hint }) {
   return (
     <tr>
-      <th scope="row" title={`${category}: ${sub}`}><div className="cut" style={{ fontWeight: 600 }}><Dot color={color} />{sub}</div>{first && <small className="cut">{category}</small>}</th>
+      <th scope="row" title={`${category}: ${sub}${hint ? `. ${hint}` : ''}`}>
+        <div className="row sb" style={{ gap: 6 }}>
+          <button type="button" tabIndex={-1} className="cut sub" onClick={() => act.show(sub)}><Dot color={color} />{sub}</button>
+          {text && <span className={`lim nw ${tone}`}>{text}</span>}
+        </div>
+        {first && <small className="cut">{category}</small>}
+        {text && <div className="limbar"><Bar pct={pct} color={`var(--${tone === 'mut' ? 'ok' : tone})`} height={3} /></div>}
+      </th>
       {days.map((d, c) => {
         const value = values?.[d.d] || '', note = notes?.[d.d] || '', items = saved?.[d.d];
         const typing = value !== '' || !items || adding === d.d;
@@ -206,6 +213,18 @@ function EntryGrid({ month }) {
   const hidden = cells.filter(c => c.d < range.from || c.d > range.to).length;
   const savedOn = (sub, d) => sum(saved[sub]?.[d] || [], t => t.amount);
   const dayTotal = d => sum(rows, r => savedOn(r.sub, d)) + sum(cells.filter(c => c.d === d), c => c.amount);
+  // What's left of the budget, beside the sub-category. Amounts still waiting to be saved count too.
+  const budgets = app.budgetsFor(yearOf(month)), planLines = type === 'Expense' ? monthPlan(month, budgets, app.txOf).lines : [];
+  const budgetOf = sub => {
+    const b = budgets.find(x => x.type === type && x.sub === sub), used = rowTotal(sub);
+    if (!b || !countable({ type, sub })) return null;
+    const limit = b.paidYearly && type === 'Expense' ? planLines.find(l => l.sub === sub).limit : b.months[numOf(month) - 1];
+    if (!limit && !(b.paidYearly && used)) return used && (type === 'Expense' || type === 'Payoff') ? { text: 'No budget', tone: 'mut', pct: 0 } : null;
+    const gap = Math.round(limit - used), pct = used / limit * 100, hint = `${inr(used)} of ${inr(limit)}${b.paidYearly ? ' set aside' : ''}`;
+    if (type === 'Income' || type === 'Savings') return { text: gap > 0 ? `${num(gap)} to go` : 'Reached', tone: gap > 0 ? 'mut' : 'ok', pct, hint };
+    if (gap === 0) return { text: 'On budget', tone: 'mut', pct, hint }; // rent and other fixed costs, paid in full
+    return { text: gap < 0 ? `${num(-gap)} over` : `${num(gap)} left`, tone: gap < 0 ? 'bad' : pct >= 90 ? 'warn' : 'mut', pct, hint };
+  };
   const rowTotal = sub => sum(Object.values(saved[sub] || {}).flat(), t => t.amount) + sum(cells.filter(c => c.sub === sub), c => c.amount);
 
   const focus = (r, c) => setTimeout(() => { const el = box.current?.querySelector(`[data-cell="${r}-${c}"]`); if (el) { el.focus(); el.select?.(); } }, 0);
@@ -238,6 +257,7 @@ function EntryGrid({ month }) {
     open(e, sub, d) { place(e, 'saved', sub, d); },
     note(e, sub, d) { place(e, 'note', sub, d); },
     focus,
+    show(sub) { app.go('transactions', { types: [type], month, subs: [subKey(type, sub)] }); },
     paste(e, r, c) { // a block copied from Excel fills the cells from here
       const text = e.clipboardData.getData('text');
       if (!/[\t\n]/.test(text.trim())) return;
@@ -256,7 +276,7 @@ function EntryGrid({ month }) {
       app.toast(`${n} ${n === 1 ? 'amount' : 'amounts'} pasted${skipped ? `, ${skipped} skipped because they weren't amounts or didn't fit` : ''}. Check and save.`, !n);
     },
   };
-  const act = useMemo(() => Object.fromEntries(['type', 'start', 'leave', 'open', 'note', 'paste', 'focus'].map(k => [k, (...a) => latest.current[k](...a)])), []);
+  const act = useMemo(() => Object.fromEntries(['type', 'start', 'leave', 'open', 'note', 'paste', 'focus', 'show'].map(k => [k, (...a) => latest.current[k](...a)])), []);
 
   function keys(e) {
     const at = e.target.dataset?.cell;
@@ -326,11 +346,11 @@ function EntryGrid({ month }) {
         </div>
       </div>
       <div className="scroll" ref={box} onKeyDown={keys}>
-        <table className="t g" style={{ minWidth: 150 + 92 + days.length * 62 }}>
-          <colgroup><col style={{ width: 150 }} />{days.map(d => <col key={d.d} />)}<col style={{ width: 92 }} /></colgroup>
+        <table className="t g" style={{ minWidth: 212 + 92 + days.length * 62 }}>
+          <colgroup><col style={{ width: 212 }} />{days.map(d => <col key={d.d} />)}<col style={{ width: 92 }} /></colgroup>
           <thead><tr><th scope="col">Sub-category</th>{days.map(d => <th scope="col" key={d.d} className="r" style={d.today ? { color: 'var(--ink)', fontWeight: 700 } : null}>{d.today ? 'Today' : d.label.replace(/,| \w+$/g, '')}</th>)}<th scope="col" className="r tot">{MONTHS_LONG[numOf(month) - 1]}</th></tr></thead>
           <tbody>
-            {rows.map((row, r) => <GridRow key={row.sub} r={r} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} />)}
+            {rows.map((row, r) => <GridRow key={row.sub} r={r} sub={row.sub} first={row.first} category={row.category} color={app.colorOf(type, row.category)} days={days} values={draft.grid[row.sub]} notes={draft.notesGrid[row.sub]} saved={saved[row.sub]} total={rowTotal(row.sub)} adding={adding?.sub === row.sub ? adding.d : null} act={act} {...budgetOf(row.sub)} />)}
           </tbody>
           <tfoot><tr><th scope="row">{type === 'Expense' ? 'All spending' : `All ${TYPE_LABEL[type].toLowerCase()}`}</th>{days.map(d => <td key={d.d} className="r">{dayTotal(d.d) ? num(dayTotal(d.d)) : ''}</td>)}<td className="r tot">{num(sum(rows, r => rowTotal(r.sub)))}</td></tr></tfoot>
         </table>
@@ -406,7 +426,7 @@ function HomePage() {
       </header>
       {waiting > 0 && <button type="button" className="note b" onClick={() => app.go('add')}>{waiting} {waiting === 1 ? 'entry is' : 'entries are'} not saved yet. Open to save.</button>}
       <LeftToSpend month={month} />
-      {phone ? <><Limits month={month} /><Calendar month={month} /></> : <div className="two"><div><EntryGrid month={month} /></div><div className="aside"><Limits month={month} /><Calendar month={month} /></div></div>}
+      {phone ? <><Limits month={month} /><Calendar month={month} /></> : <div className="two"><div><EntryGrid month={month} /></div><div className="aside"><Calendar month={month} /></div></div>}
     </>
   );
 }
