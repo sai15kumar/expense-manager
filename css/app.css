@@ -96,8 +96,7 @@ input[type=checkbox] { width:20px; height:20px; accent-color:var(--link); flex:n
 .g { font-size:14px; table-layout:fixed; }
 .g th, .g td { padding:0 8px; } .g tbody th, .g tbody td { height:46px; } .g tbody th { padding-bottom:5px; }
 .g th:first-child, .g .tot { position:sticky; background:var(--card); z-index:2; } .g th:first-child { left:0; } .g .tot { right:0; }
-.g tbody tr.sec > * { height:36px; padding-bottom:0; background:var(--tint); font-size:13px; } .g tr.sec td { font-weight:600; color:var(--mut); } .g tr.sec .tot { font-weight:700; color:var(--ink); }
-.g .fold { width:100%; min-height:35px; gap:6px; font-weight:700; font-size:14px; text-align:left; } .g .fold i { font-style:normal; color:var(--mut); margin-left:2px; } .g .inn { display:inline-block; width:18px; }
+.g tbody tr.sec > * { height:36px; padding-bottom:0; background:var(--tint); font-size:13px; } .g tr.sec .lnk { font-size:13px; min-height:35px; } .g tr.start > * { border-top:2px solid var(--btnline); }
 .g .cell { padding:0; border-left:1px solid var(--line); position:relative; }
 .g .we { background:var(--off); } .g .td { background:color-mix(in srgb, var(--soft) 45%, var(--card)); } .g .dr { background:var(--draft); }
 .g .cell > input, .g .saved { width:100%; height:45px; border:0; background:transparent; text-align:right; padding:0 8px; font-weight:600; display:block; border-radius:0; }

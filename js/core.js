@@ -63,7 +63,7 @@ const store = {
 };
 const PENDING_KEY = 'expenseManager_pendingEntries';
 const COUNTS_KEY = 'expenseManager_entryCounts';
-const FOLDED_KEY = 'expenseManager_foldedCategories';
+const LESS_USED_KEY = 'expenseManager_hideLessUsed';
 const MENU_KEY = 'expenseManager_menuOpen';
 const SHORTCUTS_KEY = 'expenseManager_quickSlots';
 const SHOPS_KEY = 'expenseManager_shopCategories';
