@@ -85,6 +85,29 @@ function persistQuickSlots(slots) {
 let _rowId = 0;
 function uid() { return ++_rowId; }
 
+// Entry id shared with the server, so a retried save never adds the same entry twice
+function newTxnId() {
+  const rand = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+  return `txn_${Date.now()}_${rand}`;
+}
+
+// Phone entries waiting to be saved — kept in the browser until the server confirms them
+const PENDING_KEY = 'expenseManager_pendingEntries';
+
+function loadPending() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
+    return Array.isArray(list) ? list.map(e => ({ ...e, _id: uid() })) : [];
+  } catch { return []; }
+}
+
+function persistPending(list) {
+  try {
+    if (list.length) localStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    else localStorage.removeItem(PENDING_KEY);
+  } catch {}
+}
+
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -195,11 +218,9 @@ function flattenExpensesByDate(expensesByDate) {
 async function callBackend(payload) {
   const storage = window.AUTH_STORAGE || sessionStorage;
   const keys = window.AUTH_STORAGE_KEYS || {
-    idToken:   'expenseManager_idToken',
-    userEmail: 'expenseManager_userEmail',
+    sessionToken: 'expenseManager_sessionToken',
   };
-  const idToken   = storage.getItem(keys.idToken);
-  const userEmail = storage.getItem(keys.userEmail);
+  const sessionToken = storage.getItem(keys.sessionToken);
 
   const url = `${window.EXPENSE_SUPABASE_URL}/functions/v1/${window.EXPENSE_SUPABASE_FUNCTION_NAME}`;
   const headers = {
@@ -207,15 +228,16 @@ async function callBackend(payload) {
     'X-Client-Info': 'expense-manager-react-v7',
   };
   if (window.EXPENSE_SUPABASE_ANON_KEY) headers['apikey'] = window.EXPENSE_SUPABASE_ANON_KEY;
-  if (idToken)   headers['X-Google-Id-Token'] = idToken;
-  if (userEmail) { headers['X-User-Email'] = userEmail; payload = { ...payload, userEmail }; }
+  if (sessionToken) headers['X-Session-Token'] = sessionToken;
 
   const resp = await fetch(url, {
     method:  'POST',
     headers,
     body: JSON.stringify(payload),
   });
-  return resp.json();
+  const result = await resp.json();
+  if (result?.error === 'UNAUTHORIZED') window.appAuth?.handleUnauthorized?.(result.message);
+  return result;
 }
 
 // ── LOADING OVERLAY (DOM bridge for loading state) ─────────────────────────
@@ -770,6 +792,7 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
   const [activeNote, setActiveNote] = useState(null);
   const noteRef = useRef(null);
   const [draftSavedAt, setDraftSavedAt] = useState(null); // Date | null
+  const cellIdsRef = useRef({}); // cellIds[sc][d] = entry id used for the last save attempt
 
   // Draft localStorage key — scoped to month + type
   const draftKey = `expenseManager_draft_${selectedMonth}_${activeTab}`;
@@ -800,10 +823,12 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
     setToDay(defaultToDay(selectedMonth));
     setActiveNote(null);
     setDraftSavedAt(null);
+    cellIdsRef.current = {};
     try {
       const raw = localStorage.getItem(draftKey);
       if (raw) {
-        const { grid: g, notesGrid: ng, savedAt } = JSON.parse(raw);
+        const { grid: g, notesGrid: ng, cellIds, savedAt } = JSON.parse(raw);
+        cellIdsRef.current = cellIds || {};
         setGrid(g || {});
         setNotesGrid(ng || {});
         setDraftSavedAt(savedAt ? new Date(savedAt) : null);
@@ -814,12 +839,29 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
     setNotesGrid({});
   }, [activeTab, selectedMonth]);
 
-  function saveDraft() {
+  // Runs on every edit, so switching tabs, a failed save or an expired sign-in loses nothing
+  function storeDraft(g, ng) {
+    const hasContent = [g, ng].some(rows => Object.values(rows).some(cells => Object.values(cells).some(Boolean)));
+    if (!hasContent) { clearDraft(); return; }
     const now = new Date();
     try {
-      localStorage.setItem(draftKey, JSON.stringify({ grid, notesGrid, savedAt: now.toISOString() }));
+      localStorage.setItem(draftKey, JSON.stringify({
+        grid: g, notesGrid: ng, cellIds: cellIdsRef.current, savedAt: now.toISOString(),
+      }));
+      setDraftSavedAt(now);
     } catch (_) {}
-    setDraftSavedAt(now);
+  }
+
+  // An edited cell is a new entry, so it must not reuse the id of an earlier attempt
+  function forgetCellId(sc, d) {
+    if (cellIdsRef.current[sc]) delete cellIdsRef.current[sc][d];
+  }
+
+  function updateCell(sc, d, val) {
+    const next = { ...grid, [sc]: { ...(grid[sc] || {}), [d]: val } };
+    forgetCellId(sc, d);
+    setGrid(next);
+    storeDraft(next, notesGrid);
   }
 
   function clearDraft() {
@@ -853,18 +895,20 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
         if (!/^\d*\.?\d*$/.test(val)) return;
       }
     }
-    setGrid(prev => ({ ...prev, [sc]: { ...(prev[sc] || {}), [d]: val } }));
+    updateCell(sc, d, val);
   }
 
   function commitCell(sc, d) {
     const val = (grid[sc] || {})[d] || '';
     if (!val.startsWith('=')) return;
-    const result = evalExpression(val);
-    setGrid(prev => ({ ...prev, [sc]: { ...(prev[sc] || {}), [d]: result } }));
+    updateCell(sc, d, evalExpression(val));
   }
 
   function setNote(sc, d, val) {
-    setNotesGrid(prev => ({ ...prev, [sc]: { ...(prev[sc] || {}), [d]: val } }));
+    const next = { ...notesGrid, [sc]: { ...(notesGrid[sc] || {}), [d]: val } };
+    forgetCellId(sc, d);
+    setNotesGrid(next);
+    storeDraft(grid, next);
   }
 
   function openNote(sc, d, e) {
@@ -902,15 +946,19 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
     return n;
   }, [grid, subCats, visibleDays]);
 
-  function handleSave() {
+  async function handleSave() {
     const rows = [];
+    const cellOf = {}; // entry id → its cell
     subCats.forEach(sc => {
       // save ALL filled days, not just visible, so nothing is lost if range was narrowed
       days.forEach(d => {
         const amt = parseMoney((grid[sc] || {})[d] || '');
         if (amt > 0) {
+          const ids = cellIdsRef.current[sc] || (cellIdsRef.current[sc] = {});
+          if (!ids[d]) ids[d] = newTxnId();
+          cellOf[ids[d]] = { sc, d };
           rows.push({
-            _id: String(uid()),
+            _id: ids[d],
             date: `${selectedMonth}-${String(d).padStart(2, '0')}`,
             subCategory: sc,
             amount: String(amt),
@@ -919,10 +967,21 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
         }
       });
     });
-    onSave(activeTab, rows);
-    setGrid({});
-    setNotesGrid({});
-    clearDraft();
+    storeDraft(grid, notesGrid); // remember the ids before sending
+
+    // Clear only the cells the server confirmed; the rest stay in the grid
+    const savedIds = await onSave(activeTab, rows);
+    const nextGrid  = { ...grid };
+    const nextNotes = { ...notesGrid };
+    savedIds.forEach(id => {
+      const { sc, d } = cellOf[id];
+      nextGrid[sc]  = { ...nextGrid[sc],  [d]: '' };
+      nextNotes[sc] = { ...nextNotes[sc], [d]: '' };
+      forgetCellId(sc, d);
+    });
+    setGrid(nextGrid);
+    setNotesGrid(nextNotes);
+    storeDraft(nextGrid, nextNotes);
   }
 
   const GROUP_W = 120;
@@ -1119,7 +1178,7 @@ function SpreadsheetGrid({ activeTab, setActiveTab, categoryGroups, selectedMont
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">
-          <button onClick={saveDraft} disabled={filledCount === 0}
+          <button onClick={() => storeDraft(grid, notesGrid)} disabled={filledCount === 0}
             className="px-3 py-1.5 border border-gray-300 text-gray-600 text-sm rounded hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
             Save draft
           </button>
@@ -1257,7 +1316,8 @@ function QuickEntrySection({ categoryGroups, onAdd, transactions }) {
   const [subCat, setSubCat]       = useState('');
   const [amount, setAmount]       = useState('');
   const [notes, setNotes]         = useState('');
-  const [pending, setPending]     = useState([]);
+  const [pending, setPendingState] = useState(loadPending);
+  const [savingAll, setSavingAll] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [quickSlots, setQuickSlots] = useState(loadQuickSlots);
   const amountRef = useRef(null);
@@ -1314,14 +1374,20 @@ function QuickEntrySection({ categoryGroups, onAdd, transactions }) {
     setTimeout(() => amountRef.current?.focus(), 80);
   }
 
-  const canAdd = parseMoney(amount) > 0;
+  const canAdd = parseMoney(amount) > 0 && !savingAll;
+
+  function setPending(list) {
+    setPendingState(list);
+    persistPending(list);
+  }
 
   function addToPending() {
     const amt = parseMoney(amount);
-    if (!amt) return;
+    if (!amt || savingAll) return;
     // Capture the current date/type/category/sub-cat into the pending entry
-    setPending(prev => [...prev, {
+    setPending([...pending, {
       _id: uid(),
+      txnId: newTxnId(),
       date,
       type: txnType,
       parentCat,
@@ -1335,17 +1401,24 @@ function QuickEntrySection({ categoryGroups, onAdd, transactions }) {
     setTimeout(() => amountRef.current?.focus(), 80);
   }
 
-  function removePending(id) { setPending(prev => prev.filter(e => e._id !== id)); }
+  function removePending(id) { setPending(pending.filter(e => e._id !== id)); }
 
-  function saveAll() {
-    if (pending.length === 0) return;
-    const snapshot = [...pending];
-    setPending([]);
-    snapshot.forEach(entry => onAdd({
-      id: String(uid()), date: entry.date,
-      type: entry.type, subCategory: entry.subCategory,
-      amount: entry.amount, notes: entry.notes,
-    }));
+  // Entries leave the list only after the server confirms them
+  async function saveAll() {
+    if (pending.length === 0 || savingAll) return;
+    setSavingAll(true);
+    let remaining = [...pending];
+    for (const entry of pending) {
+      const saved = await onAdd({
+        id: entry.txnId, date: entry.date,
+        type: entry.type, subCategory: entry.subCategory,
+        amount: entry.amount, notes: entry.notes,
+      });
+      if (!saved) break;
+      remaining = remaining.filter(e => e._id !== entry._id);
+      setPending(remaining);
+    }
+    setSavingAll(false);
   }
 
   const todayTxns  = useMemo(() => transactions.filter(t => t.date === today), [transactions]);
@@ -1506,7 +1579,7 @@ function QuickEntrySection({ categoryGroups, onAdd, transactions }) {
                     </div>
                     <div className="flex items-center gap-3 ml-3 shrink-0">
                       <span className="text-sm font-semibold text-gray-800">{fmt(e.amount)}</span>
-                      <button onClick={() => removePending(e._id)}
+                      <button onClick={() => removePending(e._id)} disabled={savingAll}
                         className="text-gray-300 hover:text-red-400 text-sm leading-none" aria-label="Remove">✕</button>
                     </div>
                   </li>
@@ -1515,9 +1588,9 @@ function QuickEntrySection({ categoryGroups, onAdd, transactions }) {
             </ul>
 
             <div className="px-4 py-3 border-t border-gray-100">
-              <button onClick={saveAll}
-                className="w-full py-2.5 bg-gray-800 text-white text-sm rounded hover:bg-gray-700 font-medium">
-                Save {pending.length} {pending.length === 1 ? 'entry' : 'entries'} · {fmt(pendingTotal)}
+              <button onClick={saveAll} disabled={savingAll}
+                className="w-full py-2.5 bg-gray-800 text-white text-sm rounded hover:bg-gray-700 font-medium disabled:opacity-40">
+                {savingAll ? 'Saving…' : `Save ${pending.length} ${pending.length === 1 ? 'entry' : 'entries'} · ${fmt(pendingTotal)}`}
               </button>
             </div>
           </div>
@@ -2613,14 +2686,15 @@ function CalendarDayPanel({ day, isOpen, onClose, transactions, categoryGroups, 
     if (!amt || !day) return;
     setSaving(true);
     try {
-      await onSave({
-        id: String(uid()),
+      const saved = await onSave({
+        id: newTxnId(),
         date: day,
         type: txnType,
         subCategory: subCat,
         amount: amt,
         notes,
       });
+      if (!saved) return;
       setAmount('');
       setNotes('');
     } finally {
@@ -3105,7 +3179,7 @@ function App() {
     setLoadingOverlay(true);
     try {
       const result = await callBackend({ action: 'getDashboardData', year: y, month: m });
-      if (result?.error === 'UNAUTHORIZED') { window.appAuth?.handleUnauthorized?.(); return; }
+      if (result?.error === 'UNAUTHORIZED') return;
       if (result?.success) {
         // Update category groups if returned
         if (result.categoryGroups && typeof result.categoryGroups === 'object') {
@@ -3181,10 +3255,10 @@ function App() {
     loadDashboardData(selectedMonth);
   }, [selectedMonth]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Bulk save (Phases 3 + 6)
+  // ── Bulk save (Phases 3 + 6) — returns the ids of the entries the server confirmed
   const handleBulkSave = useCallback(async (type, rows) => {
     const filled = rows.filter(r => r.subCategory && parseMoney(r.amount) > 0);
-    if (filled.length === 0) { showToast('No filled rows to save', 'error'); return; }
+    if (filled.length === 0) { showToast('No filled rows to save', 'error'); return []; }
 
     const lookup = buildSubCatLookup(categoryGroups);
 
@@ -3196,9 +3270,9 @@ function App() {
     });
 
     setLoadingOverlay(true);
+    const allSaved = [];
+    const savedIds = [];
     try {
-      const allSaved = [];
-
       for (const [date, dateRows] of Object.entries(byDate)) {
         const result = await callBackend({
           action:   'saveExpenses',
@@ -3206,6 +3280,7 @@ function App() {
           expenses: dateRows.map(r => {
             const meta = lookup[r.subCategory] || {};
             return {
+              id:       r._id,
               type:     meta.type || type,
               category: meta.parentCategory || r.subCategory || type,
               detail:   r.subCategory,
@@ -3215,43 +3290,50 @@ function App() {
           }),
         });
 
-        if (result?.error === 'UNAUTHORIZED') { window.appAuth?.handleUnauthorized?.(); return; }
+        if (!result?.success) break;
 
-        if (result?.success) {
-          const savedItems = result.savedExpenses || dateRows.map(r => ({
-            id: String(uid()), date, type,
-            category: (lookup[r.subCategory] || {}).parentCategory || r.subCategory,
-            parentCategory: (lookup[r.subCategory] || {}).parentCategory || r.subCategory,
-            detail: r.subCategory,
-            subCategory: r.subCategory,
-            amount: parseMoney(r.amount),
-            notes: r.notes,
-          }));
-          savedItems.forEach(e => allSaved.push({
-            id: e.id || String(uid()),
-            date: e.date || date,
-            type: e.type || type,
-            parentCategory: e.parentCategory || e.category || e.detail || e.subCategory || '',
-            category: e.category || e.parentCategory || e.detail || e.subCategory || '',
-            detail: e.detail || e.subCategory || '',
-            subCategory: e.detail || e.subCategory || '',
-            amount: parseMoney(e.amount),
-            notes: e.notes || '',
-          }));
-        }
-      }
-
-      if (allSaved.length > 0) {
-        setTransactions(prev => [...prev, ...allSaved]);
-        setBulkRows(prev => ({ ...prev, [type]: initRows() }));
-        showToast(`Saved ${allSaved.length} ${allSaved.length === 1 ? 'entry' : 'entries'}`);
+        dateRows.forEach(r => savedIds.push(r._id));
+        const savedItems = result.savedExpenses || dateRows.map(r => ({
+          id: r._id, date, type,
+          category: (lookup[r.subCategory] || {}).parentCategory || r.subCategory,
+          parentCategory: (lookup[r.subCategory] || {}).parentCategory || r.subCategory,
+          detail: r.subCategory,
+          subCategory: r.subCategory,
+          amount: parseMoney(r.amount),
+          notes: r.notes,
+        }));
+        savedItems.forEach(e => allSaved.push({
+          id: e.id || String(uid()),
+          date: e.date || date,
+          type: e.type || type,
+          parentCategory: e.parentCategory || e.category || e.detail || e.subCategory || '',
+          category: e.category || e.parentCategory || e.detail || e.subCategory || '',
+          detail: e.detail || e.subCategory || '',
+          subCategory: e.detail || e.subCategory || '',
+          amount: parseMoney(e.amount),
+          notes: e.notes || '',
+        }));
       }
     } catch (e) {
       console.error('[APP] Bulk save error', e);
-      showToast('Save failed', 'error');
     } finally {
       setLoadingOverlay(false);
     }
+
+    if (allSaved.length > 0) {
+      const ids = new Set(allSaved.map(t => t.id));
+      setTransactions(prev => [...prev.filter(t => !ids.has(t.id)), ...allSaved]);
+      setBulkRows(prev => ({ ...prev, [type]: initRows() }));
+    }
+    const unsaved = filled.length - savedIds.length;
+    if (unsaved === 0) {
+      showToast(`Saved ${filled.length} ${filled.length === 1 ? 'entry' : 'entries'}`);
+    } else if (savedIds.length > 0) {
+      showToast(`Saved ${savedIds.length} of ${filled.length}. The rest are still in the grid — try again.`, 'error');
+    } else {
+      showToast('Not saved. Your entries are still in the grid — try again.', 'error');
+    }
+    return savedIds;
   }, [categoryGroups, showToast]);
 
   // ── Quick add (Phase 4 + 6)
@@ -3261,7 +3343,7 @@ function App() {
     setTransactions(prev => prev.filter(t => t.id !== transaction.id));
     try {
       const result = await callBackend({ action: 'deleteExpense', id: transaction.id });
-      if (result?.error === 'UNAUTHORIZED') { window.appAuth?.handleUnauthorized?.(); return; }
+      if (result?.error === 'UNAUTHORIZED') return;
       if (result?.success) {
         showToast('Deleted');
       } else {
@@ -3274,6 +3356,7 @@ function App() {
     }
   }, [showToast]);
 
+  // Returns true once the server confirms the entry
   const handleQuickAdd = useCallback(async (transaction) => {
     // Optimistic local add
     setTransactions(prev => [...prev, transaction]);
@@ -3286,6 +3369,7 @@ function App() {
         action: 'saveExpenses',
         date:   transaction.date,
         expenses: [{
+          id:       transaction.id,
           type:     meta.type || transaction.type,
           category: meta.parentCategory || transaction.subCategory || transaction.type,
           detail:   transaction.subCategory,
@@ -3293,8 +3377,6 @@ function App() {
           notes:    transaction.notes || '',
         }],
       });
-
-      if (result?.error === 'UNAUTHORIZED') { window.appAuth?.handleUnauthorized?.(); return; }
 
       if (result?.success) {
         // Patch ID from backend if returned
@@ -3305,15 +3387,15 @@ function App() {
           );
         }
         showToast('Saved');
-      } else {
-        // Roll back
-        setTransactions(prev => prev.filter(t => t.id !== transaction.id));
-        showToast('Save failed', 'error');
+        return true;
       }
     } catch (e) {
-      setTransactions(prev => prev.filter(t => t.id !== transaction.id));
-      showToast('Save failed', 'error');
+      console.error('[APP] Save error', e);
     }
+    // Roll back
+    setTransactions(prev => prev.filter(t => t.id !== transaction.id));
+    showToast('Not saved. Your entry is still in the list — try again.', 'error');
+    return false;
   }, [categoryGroups, showToast]);
 
   // Don't render until auth is complete (auth.js controls #app-root visibility)

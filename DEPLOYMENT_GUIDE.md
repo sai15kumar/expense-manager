@@ -11,7 +11,8 @@ This project runs in Supabase-only mode.
 
 1. Open the SQL editor.
 2. Run [supabase/migrations/001_initial_schema.sql](./supabase/migrations/001_initial_schema.sql).
-3. Confirm these tables exist:
+3. Run [supabase/migrations/002_lock_down_tables.sql](./supabase/migrations/002_lock_down_tables.sql).
+4. Confirm these tables exist:
    - `allowed_users`
    - `category_master`
    - `transactions`
@@ -42,8 +43,8 @@ supabase functions deploy expense-api
 Set the required secrets:
 
 ```bash
-supabase secrets set SUPABASE_URL=https://your-project.supabase.co
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+supabase secrets set EXPENSE_PROJECT_URL=https://your-project.supabase.co
+supabase secrets set EXPENSE_SERVICE_ROLE_KEY=your-service-role-key
 supabase secrets set GOOGLE_CLIENT_ID=your-google-client-id
 ```
 

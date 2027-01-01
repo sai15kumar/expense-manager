@@ -1,11 +1,11 @@
 (function () {
     const STORAGE_KEYS = {
-        idToken: 'expenseManager_idToken',
+        sessionToken: 'expenseManager_sessionToken',
         userEmail: 'expenseManager_userEmail',
         userName: 'expenseManager_userName'
     };
 
-    // Use sessionStorage so ID token does not persist across browser restarts
+    // Use sessionStorage so the session does not persist across browser restarts
     const storage = sessionStorage;
 
     function getEl(id) {
@@ -55,7 +55,7 @@
     }
 
     function clearSession() {
-        storage.removeItem(STORAGE_KEYS.idToken);
+        storage.removeItem(STORAGE_KEYS.sessionToken);
         storage.removeItem(STORAGE_KEYS.userEmail);
         storage.removeItem(STORAGE_KEYS.userName);
         console.log('[AUTH] Session cleared');
@@ -112,7 +112,7 @@
     }
 
     function restoreSession() {
-        const token = storage.getItem(STORAGE_KEYS.idToken);
+        const token = storage.getItem(STORAGE_KEYS.sessionToken);
         const email = storage.getItem(STORAGE_KEYS.userEmail);
         
         if (token && email) {
@@ -129,13 +129,13 @@
         }
     }
 
-    function logoutUser() {
+    function logoutUser({ revoke = true } = {}) {
         const email = storage.getItem(STORAGE_KEYS.userEmail);
         console.log('[AUTH] Logging out user:', email);
         
         clearSession();
 
-        if (window.google?.accounts?.id && email) {
+        if (revoke && window.google?.accounts?.id && email) {
             try {
                 google.accounts.id.revoke(email, () => {
                     console.log('[AUTH] Token revoked for', email);
@@ -151,7 +151,36 @@
         }
     }
 
-    window.handleCredentialResponse = function handleCredentialResponse(response) {
+    function showAuthError(message) {
+        const toast = document.getElementById('toast');
+        if (!toast) return;
+        toast.textContent = message;
+        toast.className = 'toast error show';
+        setTimeout(() => toast.classList.remove('show'), 4000);
+    }
+
+    // Swap the Google token (valid for about an hour) for the server's own session token
+    async function startSession(credential) {
+        const response = await fetch(
+            `${window.EXPENSE_SUPABASE_URL}/functions/v1/${window.EXPENSE_SUPABASE_FUNCTION_NAME}`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'apikey': window.EXPENSE_SUPABASE_ANON_KEY || '',
+                    'X-Google-Id-Token': credential
+                },
+                body: JSON.stringify({ action: 'startSession' })
+            }
+        );
+        const result = await response.json();
+        if (!result?.success || !result.sessionToken) {
+            throw new Error(result?.message || 'Sign-in failed. Please try again.');
+        }
+        return result.sessionToken;
+    }
+
+    window.handleCredentialResponse = async function handleCredentialResponse(response) {
         try {
             const credential = response && response.credential;
             if (!credential) {
@@ -167,7 +196,8 @@
                 return;
             }
 
-            storage.setItem(STORAGE_KEYS.idToken, credential);
+            const sessionToken = await startSession(credential);
+            storage.setItem(STORAGE_KEYS.sessionToken, sessionToken);
             storage.setItem(STORAGE_KEYS.userEmail, email);
             storage.setItem(STORAGE_KEYS.userName, name);
 
@@ -176,6 +206,7 @@
             refreshAppData();
         } catch (error) {
             console.error('[AUTH] Failed to handle credential', error);
+            showAuthError(error?.message || 'Sign-in failed. Please try again.');
         }
     };
 
@@ -189,15 +220,8 @@
     // Centralized unauthorized handler
     function handleUnauthorized(message) {
         console.warn('[AUTH] Unauthorized access detected');
-        const toast = document.getElementById('toast');
-        if (toast) {
-            toast.textContent = message || 'Access denied. Please sign in again.';
-            toast.className = 'toast error show';
-            setTimeout(() => {
-                toast.classList.remove('show');
-            }, 3000);
-        }
-        logoutUser();
+        showAuthError(message || 'Please sign in again.');
+        logoutUser({ revoke: false });
     }
 
     // Expose shared auth storage so other modules use the same keys
@@ -210,9 +234,8 @@
         showApp,
         hideApp,
         handleUnauthorized,
-        getIdToken: () => storage.getItem(STORAGE_KEYS.idToken),
         getUserEmail: () => storage.getItem(STORAGE_KEYS.userEmail),
         getUserName: () => storage.getItem(STORAGE_KEYS.userName),
-        isSignedIn: () => !!(storage.getItem(STORAGE_KEYS.idToken) && storage.getItem(STORAGE_KEYS.userEmail))
+        isSignedIn: () => !!(storage.getItem(STORAGE_KEYS.sessionToken) && storage.getItem(STORAGE_KEYS.userEmail))
     };
 })();

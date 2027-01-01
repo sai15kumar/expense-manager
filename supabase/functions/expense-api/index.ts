@@ -3,7 +3,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-google-id-token, x-user-email',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-google-id-token, x-session-token, x-user-email',
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
@@ -11,13 +11,12 @@ const DEFAULT_GOOGLE_CLIENT_ID = '443549607958-j392cki6rankqqi597sav782hg80adon.
 
 type Payload = {
   action?: string;
-  userEmail?: string;
   date?: string;
   year?: number;
   month?: number;
   id?: string;
   budgets?: Array<{ category: string; type?: string; monthlyBudget?: number; yearlyBudget?: number }>;
-  expenses?: Array<{ type?: string; category?: string; detail?: string; amount?: number | string; notes?: string }>;
+  expenses?: Array<{ id?: string; type?: string; category?: string; detail?: string; amount?: number | string; notes?: string }>;
   notes?: string;
   category?: string;
   amount?: number | string;
@@ -48,7 +47,12 @@ function normalizeType(value: string | null | undefined) {
 }
 
 function generateTxnId() {
-  return `txn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+  return `txn_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+}
+
+// The browser names each entry, so retrying a save that already went through adds nothing twice.
+function isValidTxnId(value: unknown): value is string {
+  return typeof value === 'string' && /^txn_[A-Za-z0-9_-]{8,60}$/.test(value);
 }
 
 function formatDateKey(dateValue: string | Date) {
@@ -60,53 +64,105 @@ function formatDateKey(dateValue: string | Date) {
   return `${year}-${month}-${day}`;
 }
 
-async function verifyGoogleIdentity(request: Request) {
-  const token = request.headers.get('X-Google-Id-Token');
-  const fallbackEmail = (request.headers.get('X-User-Email') || '').trim().toLowerCase();
+// ── Sign-in ────────────────────────────────────────────────────────────────
+// A Google ID token is exchanged once for a session token signed by this server.
+// Nothing the browser says about its own email address is ever trusted.
 
-  if (!token) {
-    return fallbackEmail ? { email: fallbackEmail, verified: false } : null;
-  }
+const SESSION_TTL_SECONDS = 12 * 60 * 60;
+const SESSION_PREFIX = 'expense-session-v1';
 
+function toBase64Url(bytes: Uint8Array) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(value: string) {
+  const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+// The signing key is the service role key, which never leaves the server.
+function getSessionKey(secret: string) {
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+async function createSessionToken(email: string, secret: string) {
+  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  const body = toBase64Url(new TextEncoder().encode(JSON.stringify({ email, exp: expiresAt })));
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    await getSessionKey(secret),
+    new TextEncoder().encode(`${SESSION_PREFIX}.${body}`)
+  );
+  return `${body}.${toBase64Url(new Uint8Array(signature))}`;
+}
+
+async function verifySessionToken(token: string, secret: string) {
   try {
-    const verifyUrl = new URL('https://oauth2.googleapis.com/tokeninfo');
-    verifyUrl.searchParams.set('id_token', token);
+    const [body, signature, extra] = token.split('.');
+    if (!body || !signature || extra !== undefined) return null;
 
-    const verifyResponse = await fetch(verifyUrl);
-    if (!verifyResponse.ok) {
-      return fallbackEmail ? { email: fallbackEmail, verified: false } : null;
-    }
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      await getSessionKey(secret),
+      fromBase64Url(signature),
+      new TextEncoder().encode(`${SESSION_PREFIX}.${body}`)
+    );
+    if (!valid) return null;
 
-    const payload = await verifyResponse.json();
-    const clientId = Deno.env.get('GOOGLE_CLIENT_ID') || DEFAULT_GOOGLE_CLIENT_ID;
-    const email = (payload.email || fallbackEmail || '').toString().trim().toLowerCase();
-    const audienceMatches = !clientId || payload.aud === clientId;
-    const emailVerified = payload.email_verified === 'true' || payload.email_verified === true;
-
-    if (!email || !audienceMatches || !emailVerified) {
-      return null;
-    }
-
-    return { email, verified: true };
+    const session = JSON.parse(new TextDecoder().decode(fromBase64Url(body)));
+    if (!session.email || !(Number(session.exp) > Date.now() / 1000)) return null;
+    return session.email as string;
   } catch {
-    return fallbackEmail ? { email: fallbackEmail, verified: false } : null;
+    return null;
   }
 }
 
-async function isAllowedUser(supabase: ReturnType<typeof createClient>, email: string) {
+// Returns the verified email, or null if Google does not vouch for the token.
+async function verifyGoogleToken(token: string) {
+  const verifyUrl = new URL('https://oauth2.googleapis.com/tokeninfo');
+  verifyUrl.searchParams.set('id_token', token);
+
+  const verifyResponse = await fetch(verifyUrl);
+  if (!verifyResponse.ok) return null;
+
+  const payload = await verifyResponse.json();
+  const clientId = Deno.env.get('GOOGLE_CLIENT_ID') || DEFAULT_GOOGLE_CLIENT_ID;
+  const emailVerified = payload.email_verified === 'true' || payload.email_verified === true;
+  if (payload.aud !== clientId || !emailVerified || !payload.email) return null;
+
+  return payload.email.toString().trim().toLowerCase() as string;
+}
+
+async function getVerifiedEmail(request: Request, secret: string) {
+  const sessionToken = request.headers.get('X-Session-Token');
+  if (sessionToken) return await verifySessionToken(sessionToken, secret);
+
+  const googleToken = request.headers.get('X-Google-Id-Token');
+  if (googleToken) return await verifyGoogleToken(googleToken);
+
+  return null;
+}
+
+async function getAllowedUser(supabase: ReturnType<typeof createClient>, email: string) {
   const { data, error } = await supabase
     .from('allowed_users')
-    .select('email')
+    .select('email, role')
     .eq('email', email)
     .eq('active', true)
     .maybeSingle();
 
-  if (error) {
-    console.error('allowed user check failed', error);
-    return false;
-  }
+  // A database problem must not look like "access denied", which would sign the user out.
+  if (error) throw error;
 
-  return !!data;
+  return data as { email: string; role: string } | null;
 }
 
 function buildCategoryGroups(rows: Array<Record<string, unknown>>) {
@@ -335,7 +391,7 @@ async function saveExpenses(supabase: ReturnType<typeof createClient>, payload: 
   const rows = (payload.expenses || [])
     .filter((expense) => expense.category && expense.amount)
     .map((expense) => ({
-      id: generateTxnId(),
+      id: isValidTxnId(expense.id) ? expense.id : generateTxnId(),
       entry_date: payload.date,
       type: normalizeType(expense.type || 'Expense'),
       category: (expense.category || '').toString().trim(),
@@ -350,7 +406,9 @@ async function saveExpenses(supabase: ReturnType<typeof createClient>, payload: 
     return { success: false, message: 'No valid expenses to save' };
   }
 
-  const { error } = await supabase.from('transactions').insert(rows);
+  const { error } = await supabase
+    .from('transactions')
+    .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
   if (error) throw error;
 
   return {
@@ -472,8 +530,18 @@ async function setAllowedUsersList(supabase: ReturnType<typeof createClient>, pa
     return { success: false, message: 'No allowed users provided' };
   }
 
-  const upsertRows = emails.map((email) => ({ email, role: 'user', active: true, updated_at: new Date().toISOString() }));
-  const { error } = await supabase.from('allowed_users').upsert(upsertRows, { onConflict: 'email' });
+  // Add new people as 'user', then switch everyone on without changing existing roles.
+  const now = new Date().toISOString();
+  const newRows = emails.map((email) => ({ email, role: 'user', active: true, updated_at: now }));
+  const { error: insertError } = await supabase
+    .from('allowed_users')
+    .upsert(newRows, { onConflict: 'email', ignoreDuplicates: true });
+  if (insertError) throw insertError;
+
+  const { error } = await supabase
+    .from('allowed_users')
+    .update({ active: true, updated_at: now })
+    .in('email', emails);
   if (error) throw error;
 
   return {
@@ -508,20 +576,31 @@ serve(async (request) => {
     return jsonResponse({ success: false, message: 'Invalid JSON payload' }, 400);
   }
 
-  const identity = await verifyGoogleIdentity(request);
-  const userEmail = (payload.userEmail || identity?.email || '').toString().trim().toLowerCase();
-
-  if (!userEmail) {
-    return jsonResponse({ success: false, error: 'UNAUTHORIZED', message: 'No user identity available' }, 401);
+  let userEmail: string | null;
+  let user: { email: string; role: string } | null;
+  try {
+    userEmail = await getVerifiedEmail(request, supabaseServiceRoleKey);
+    user = userEmail ? await getAllowedUser(supabase, userEmail) : null;
+  } catch (error) {
+    console.error('sign-in check failed', error);
+    return jsonResponse({ success: false, message: 'Could not check your sign-in. Please try again.' }, 503);
   }
 
-  const allowed = await isAllowedUser(supabase, userEmail);
-  if (!allowed) {
-    return jsonResponse({ success: false, error: 'UNAUTHORIZED', message: 'Access denied' }, 401);
+  if (!userEmail) {
+    return jsonResponse({ success: false, error: 'UNAUTHORIZED', message: 'Please sign in again.' }, 401);
+  }
+
+  if (!user) {
+    return jsonResponse({ success: false, error: 'UNAUTHORIZED', message: 'This account does not have access.' }, 401);
   }
 
   try {
     switch (payload.action) {
+      case 'startSession':
+        return jsonResponse({
+          success: true,
+          sessionToken: await createSessionToken(userEmail, supabaseServiceRoleKey)
+        });
       case 'getCategories':
         return jsonResponse(await getCategories(supabase));
       case 'getBudgets':
@@ -545,6 +624,9 @@ serve(async (request) => {
       case 'getAllowedUsers':
         return jsonResponse(await getAllowedUsersList(supabase));
       case 'setAllowedUsers':
+        if (user.role !== 'admin') {
+          return jsonResponse({ success: false, message: 'Only an admin can change who has access' }, 403);
+        }
         return jsonResponse(await setAllowedUsersList(supabase, payload));
       default:
         return jsonResponse({ success: false, message: `Unknown action: ${payload.action || 'undefined'}` }, 400);
